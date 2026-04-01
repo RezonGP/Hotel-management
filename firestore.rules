@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: rooms
+    // Fields:
+    //   - id: string (required)
+    //   - name: string (required)
+    //   - type: string (required, enum: Single, Double, VIP)
+    //   - status: string (required, enum: available, occupied)
+    //   - pricePerHour: number (required)
+    //
+    // Collection: bookings
+    // Fields:
+    //   - id: string (required)
+    //   - roomId: string (required)
+    //   - customerName: string (required)
+    //   - customerPhone: string (optional)
+    //   - customerIdCard: string (optional)
+    //   - checkInTime: timestamp (required)
+    //   - checkOutTime: timestamp (optional)
+    //   - services: list (optional)
+    //   - totalAmount: number (optional)
+    //   - status: string (required, enum: active, completed)
+    //
+    // Collection: services
+    // Fields:
+    //   - id: string (required)
+    //   - name: string (required)
+    //   - price: number (required)
+    //
+    // Collection: customers
+    // Fields:
+    //   - id: string (required)
+    //   - name: string (required)
+    //   - idCard: string (required)
+    //   - phone: string (optional)
+    //   - lastVisit: timestamp (optional)
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Kiểm tra xem người dùng có phải là nhân viên hoặc admin không
+    function isStaff() {
+      return isAuthenticated() && 
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'staff'];
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+          (request.auth.token.email == "noryx.app@gmail.com" && request.auth.token.email_verified == true)
+        );
+    }
+
+    function isValidRoom(data) {
+      return (data.keys().hasAll(['name', 'type', 'status', 'pricePerHour']) || data.keys().hasOnly(['status'])) &&
+             (!('name' in data) || (data.name is string && data.name.size() > 0 && data.name.size() < 50)) &&
+             (!('type' in data) || data.type in ['Single', 'Double', 'VIP']) &&
+             (!('status' in data) || data.status in ['available', 'occupied']) &&
+             (!('pricePerHour' in data) || (data.pricePerHour is number && data.pricePerHour >= 0));
+    }
+
+    function isValidBooking(data) {
+      return (!('customerName' in data) || (data.customerName is string && data.customerName.size() > 0 && data.customerName.size() < 100)) &&
+             (!('status' in data) || data.status in ['active', 'completed']) &&
+             (!('checkInTime' in data) || data.checkInTime is timestamp) &&
+             (!('checkOutTime' in data) || data.checkOutTime is timestamp) &&
+             (!('totalAmount' in data) || data.totalAmount is number);
+    }
+
+    function isValidService(data) {
+      return (!('name' in data) || (data.name is string && data.name.size() > 0)) &&
+             (!('price' in data) || (data.price is number && data.price >= 0));
+    }
+
+    function isValidCustomer(data) {
+      return (!('name' in data) || data.name is string) &&
+             (!('idCard' in data) || data.idCard is string) &&
+             (!('phone' in data) || data.phone is string) &&
+             (!('lastVisit' in data) || data.lastVisit is timestamp);
+    }
+
+    function isValidDailyStat(data) {
+      return (!('date' in data) || (data.date is string && data.date.matches("^\\d{4}-\\d{2}-\\d{2}$"))) &&
+             (!('totalRevenue' in data) || (data.totalRevenue is number && data.totalRevenue >= 0)) &&
+             (!('totalBookings' in data) || (data.totalBookings is number && data.totalBookings >= 0));
+    }
+
+    // Rules
+    match /rooms/{roomId} {
+      allow read: if isStaff();
+      allow create: if isAdmin() && isValidRoom(request.resource.data);
+      allow update: if isStaff() && (
+        (isAdmin() && isValidRoom(request.resource.data)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && 
+         request.resource.data.status in ['available', 'occupied'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && 
+                    request.resource.data.keys().hasAll(['roomId', 'customerName', 'checkInTime', 'status']) &&
+                    isValidBooking(request.resource.data);
+      allow update: if isStaff() && isValidBooking(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /services/{serviceId} {
+      allow read: if isStaff();
+      allow write: if isAdmin() && isValidService(request.resource.data);
+    }
+
+    match /customers/{customerId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && 
+                    request.resource.data.keys().hasAll(['name', 'idCard']) &&
+                    isValidCustomer(request.resource.data);
+      allow update: if isStaff() && isValidCustomer(request.resource.data);
+    }
+
+    match /daily_stats/{date} {
+      allow read: if isStaff();
+      allow create: if isStaff() && 
+                    request.resource.data.keys().hasAll(['date', 'totalRevenue', 'totalBookings']) &&
+                    isValidDailyStat(request.resource.data);
+      allow update: if isStaff() && isValidDailyStat(request.resource.data);
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) && 
+                    (request.resource.data.role == resource.data.role || isAdmin());
+    }
+  }
+}
